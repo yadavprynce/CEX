@@ -1,0 +1,32 @@
+name: CI Backend
+
+on: 
+  push:
+    branch: [v0]
+  pull_request:
+    branch: [v0]
+
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: actions/setup-pnpm 
+
+      - name: Setup pnpm
+        uses: actions/setup-node@v4
+        with : 
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install the dependencies
+        run: pnpm Install
+
+      - name: Build 
+        run: pnpm build  
+
