@@ -66,16 +66,12 @@ app.post('/balance/Onramp' , (req,res) => {
         })
     }
 
-    balances.set(user,parsedBalanced);
+    balances.set(user?.username,parsedBalanced);
 
     res.status(200).json({
         message :"Deposited Successfully" ,
         CurrentBalance : balances.get(user!.username)
     })
-})
-
-app.post('/signup' , (req,res) => {
-    
 })
 
 app.post('/balance/depositeAsset' , (req,res) => {
