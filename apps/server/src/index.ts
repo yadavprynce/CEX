@@ -1,138 +1,225 @@
 import express from "express";
+import { escapeLeadingUnderscores } from "typescript/unstable/ast";
+import { Orderbook } from "./orderbook.js";
 
 const app = express();
 app.use(express.json());
 
 const PORT = 3000;
 
-let INDEX : number = 0;
-const balances: Map<string , number> = new Map();
-const assetbalance: Map< string , Map<string , number >> = new Map();
 
-const USERS : {id : number , username : string , password : string }[] = [];
 
-app.post('/signup' , (req,res) => {
-    const {username , password} = req.body ;
+interface OrderRequest {
+    side: "bid" | "ask",
+    type: "market" | "limit",
+    qty: number,
+    price: number,
+    asset: string
+}
 
-    if(USERS.find(u => u.username === username)){
-       return  res.status(409).json({
-            message : "User already exists"
+
+let INDEX: number = 0;
+const balances: Map<string, { available: number, locked: number }> = new Map();
+const assetbalance: Map<string, Map<string, { available: number, locked: number }>> = new Map();
+const orderbooks = new Map<string, Orderbook>();
+const USERS: { id: number, username: string, password: string }[] = [];
+
+
+app.post('/signup', (req, res) => {
+    const { username, password } = req.body;
+
+    if (USERS.find(u => u.username === username)) {
+        return res.status(409).json({
+            message: "User already exists"
         })
-        return;
+
     }
 
     USERS.push({
-        id: INDEX++ ,
-        username : username,
-        password : password
+        id: INDEX++,
+        username: username,
+        password: password
     })
 
-    balances.set(username , 0);
-    assetbalance.set(username , new Map ([
+    balances.set(username, { available: 0, locked: 0 });
+    assetbalance.set(username, new Map([
     ]))
 
     res.status(201).json({
-        message : "User Created"
+        message: "User Created"
     })
 
 })
 
-app.post('/signin' , (req,res) => {
-    const {username , password} = req.body;
+app.post('/signin', (req, res) => {
+    const { username, password } = req.body;
 
     const findUser = USERS.find(u => u.username === username && u.password === password)
-    if(!findUser){
+    if (!findUser) {
         return res.status(404).json({
-            message : "User not found"
+            message: "User not found"
         })
     }
 
     res.status(200).json({
-        message : "Signed in successfully"
+        message: "Signed in successfully"
     })
 })
 
-app.post('/balance/Onramp' , (req,res) => {
-    const {username , balanceToOnramp} = req.body;
+//Dummy
+app.post('/balance/Onramp', (req, res) => {
+    const { username, balanceToOnramp } = req.body;
 
-    const parsedBalanced = Number(balanceToOnramp); 
-    if (!Number.isSafeInteger(parsedBalanced) || parsedBalanced <= 0){
-        return  res.status(400).json({
-            message : "Invalid Balance , It can only be a positive number"
+    const parsedBalanced = Number(balanceToOnramp);
+    if (!Number.isSafeInteger(parsedBalanced) || parsedBalanced <= 0) {
+        return res.status(400).json({
+            message: "Invalid Balance , It can only be a positive number"
         })
     }
 
     const user = USERS.find(u => u.username === username);
 
-    if(!user){
+    if (!user) {
         return res.status(404).json({
-            message : "User not found"
+            message: "User not found"
         })
     }
 
-    const currentBal = balances.get(username);
+    const currentBal = balances.get(username)?.available ?? 0;
 
-    if(currentBal === undefined){
-        return res.status(500).json({
-            message : "Balance not intialised"
-        })
-    }
-
-    balances.set(username, currentBal+ parsedBalanced);
+    balances.set(username, {
+        available: currentBal + parsedBalanced,
+        locked: balances.get(username)?.locked!
+    });
 
     res.status(200).json({
-        message :"Deposited Successfully" ,
-        CurrentBalance : balances.get(username)
+        message: "Deposited Successfully",
+        CurrentBalance: balances.get(username)
     })
 })
 
-// app.post('/balance/depositeAsset' , (req,res) => {
-    
-// })
+//Dummy
+app.post('/balance/depositeAsset', (req, res) => {
+    const { username, symbol, qty } = req.body;
 
-app.post('/balance/usd' , (req,res) => {
+    const parsedQty = Number(qty)
+
+    if (!Number.isSafeInteger(parsedQty)) {
+        return res.status(400).json({
+            message: "Invalid Quantity , It can only be a positive number"
+        })
+    }
+
+    const user = USERS.find(u => u.username === username);
+
+    if (!user) {
+        return res.status(404).json({
+            message: "User not found"
+        })
+    }
+
+    const currentAssetBalanceIs = assetbalance.get(user.username)?.get(symbol as string)?.available ?? 0;
+
+    assetbalance.set(username, (symbol as string, currentAssetBalanceIs + qty));
+
+    res.status(200).json({
+        message: `${symbol} balance is ${currentAssetBalanceIs + qty} `
+    })
+
+})
+
+app.post('/balance/usd', (req, res) => {
     const username = req.body;
-  
+
     const user = USERS.find(u => u.username === username);
 
-    if(!user){
+    if (!user) {
         return res.status(404).json({
-            message : "User Not found"
+            message: "User Not found"
         })
     }
 
     const usdBalance = balances.get(user.username);
 
     res.status(200).json({
-        message : "Balance fetched sucessfully" ,
-        Balance : usdBalance
+        message: "Balance fetched sucessfully",
+        Balance: usdBalance
     })
 })
 
-app.get('/balance/asset' , (req,res) => {
+app.get('/balance/asset', (req, res) => {
     const username = req.body;
 
     const user = USERS.find(u => u.username === username);
 
-    if(!user){
+    if (!user) {
         return res.status(404).json({
-            message : "Username not found"
+            message: "Username not found"
         })
     }
 
     const assetB = assetbalance.get(user.username);
 
     res.status(200).json({
-        assets : assetB
+        assets: assetB
     });
 })
 
-app.post('/order' , (req,res) => {
-    
+app.post('/order', (req, res) => {
+    const username = req.body;
+    const body = req.body as OrderRequest;
+
+    const user = USERS.find(u => u.username === username);
+
+    if (!user) {
+        return res.status(404).json({
+            message: "Username not found"
+        })
+    }
+
+    if (body.side == "bid") {
+
+        const amountToSpend = body.price * body.qty;
+        const usdBalanceAvailable = balances.get(username);
+
+        if (!usdBalanceAvailable) {
+            return res.status(500).json({ message: "Something went wrong" })
+        }
+
+        if (amountToSpend > usdBalanceAvailable.available) {
+            return res.status(411).json({ message: "You dont have enough balance to make this order" })
+        }
+
+        //locking amountToSpend (funds)
+
+        usdBalanceAvailable.available -= amountToSpend;
+        usdBalanceAvailable.locked += amountToSpend;
+
+            let orderBookExists = orderbooks.get(body.asset);
+
+            if (!orderBookExists) {
+                const createdOrderBook = orderbooks.set(body.asset, new Orderbook(body.asset));
+            }
+
+            orderBookExists?.addorder(user.username, body.side, body.price, body.qty , body.type);
+    }
+
+    if (body.side == "ask") {
+        const asset = body.asset;
+        const availableAsset = assetbalance.get(username)?.get(asset)?.available ?? 0;
+
+        if (body.qty > availableAsset) {
+            return res.status(411).json({ message: "You dont have suffiecient asset to sell" })
+        }
+
+        //locking assets until the order get executed
+
+    }
 })
 
-app.post('/cancel' , (req,res) => {
-    
+
+app.post('/cancel', (req, res) => {
+
 })
 
 app.listen(3000);
