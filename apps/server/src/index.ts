@@ -117,18 +117,25 @@ app.post('/balance/depositeAsset', (req, res) => {
         })
     }
 
-    const currentAssetBalanceIs = assetbalance.get(user.username)?.get(symbol as string)?.available ?? 0;
+    const userAssets = assetbalance.get(username)!;
+    const current = userAssets.get(symbol);
 
-    assetbalance.set(username, (symbol as string, currentAssetBalanceIs + qty));
+    if (current) {
+        current.available += parsedQty;
+    } else {
+        userAssets.set(symbol, { available: parsedQty, locked: 0 });
+    }
 
+    const balanceNow = userAssets.get(symbol)!.available;
+        
     res.status(200).json({
-        message: `${symbol} balance is ${currentAssetBalanceIs + qty} `
+        message: `${symbol} balance is ${balanceNow} `
     })
 
 })
 
 app.post('/balance/usd', (req, res) => {
-    const username = req.body;
+    const {username} = req.body;
 
     const user = USERS.find(u => u.username === username);
 
@@ -146,8 +153,8 @@ app.post('/balance/usd', (req, res) => {
     })
 })
 
-app.get('/balance/asset', (req, res) => {
-    const username = req.body;
+app.post('/balance/asset', (req, res) => {
+    const {username} = req.body;
 
     const user = USERS.find(u => u.username === username);
 
@@ -165,7 +172,7 @@ app.get('/balance/asset', (req, res) => {
 })
 
 app.post('/order', (req, res) => {
-    const username = req.body;
+    const username = req.headers["username"] as string;
     const body = req.body as OrderRequest;
 
     const user = USERS.find(u => u.username === username);
@@ -178,41 +185,204 @@ app.post('/order', (req, res) => {
 
     if (body.side == "bid") {
 
-        const amountToSpend = body.price * body.qty;
-        const usdBalanceAvailable = balances.get(username);
+        let usd = balances.get(username)!;
+        let price;
+        //locking amountToSpend (funds) , but one problem is here that for a market order we dont know how much to lock bcz we dont need price in it 
 
-        if (!usdBalanceAvailable) {
-            return res.status(500).json({ message: "Something went wrong" })
-        }
+        //putting a cap on locked balances for market buy orders
 
-        if (amountToSpend > usdBalanceAvailable.available) {
-            return res.status(411).json({ message: "You dont have enough balance to make this order" })
-        }
-
-        //locking amountToSpend (funds)
-
-        usdBalanceAvailable.available -= amountToSpend;
-        usdBalanceAvailable.locked += amountToSpend;
-
-            let orderBookExists = orderbooks.get(body.asset);
-
-            if (!orderBookExists) {
-                const createdOrderBook = orderbooks.set(body.asset, new Orderbook(body.asset));
+        if (body.type === "market") {
+            const orderbookExists = orderbooks.get(body.asset);
+            if (orderbookExists === undefined) {
+                return res.status(400).json({
+                    message: "No seller available to sell"
+                })
             }
 
-            orderBookExists?.addorder(user.username, body.side, body.price, body.qty , body.type);
+            const bestAsk = orderbookExists.bestAsk();
+
+            if (bestAsk === undefined) {
+                return res.status(400).json({
+                    message: "No seller available to sell"
+                })
+            }
+
+            price = 1.05 * bestAsk;
+            const expectedAmountCap = 1.05 * bestAsk * body.qty;
+
+            if (usd?.available < expectedAmountCap) {
+                return res.status(400).json({
+                    message: "You dont have enough balance to make an order"
+                })
+            }
+
+            usd.available -= expectedAmountCap;
+            usd.locked += expectedAmountCap;
+
+        } else {
+            price = body.price;
+            const amountToSpend = body.price * body.qty;
+
+            if (amountToSpend > usd.available) {
+                return res.status(400).json({ message: "You dont have enough balance to make this order" })
+            }
+
+            usd.available -= amountToSpend;
+            usd.locked += amountToSpend
+
+        }
+
+        const orderBookExists = orderbooks.get(body.asset);
+
+        if (orderBookExists === undefined) {
+            orderbooks.set(body.asset, new Orderbook(body.asset));
+        }
+
+        const existingorderBook = orderbooks.get(body.asset)!;
+
+        const order = existingorderBook.addorder(user.username, body.side, price, body.qty, body.type);
+
+        //now we need to keep the right track of balances and update them as order gets filled or cancelled 
+
+        const fills = order.fills;
+
+        const balance_to_realease = order.cancelledQty * price;
+
+        usd.locked -= balance_to_realease
+        usd.available += balance_to_realease;
+
+
+
+        if (fills.length === 0) {
+            return res.json({
+                order
+            })
+        }
+
+        for (const f of order.fills) {
+            const buyerBalance = balances.get(f.buyer)!;
+            buyerBalance.locked -= f.price * f.qty;
+
+            const buyerAssetBalance = assetbalance.get(f.buyer)!.get(body.asset);
+            if (buyerAssetBalance) {
+                buyerAssetBalance.available = buyerAssetBalance.available + f.qty
+            } else {
+                assetbalance.get(f.buyer)?.set(body.asset, {
+                    available: f.qty,
+                    locked: 0
+                })
+            }
+
+            const sellerBalance = balances.get(f.seller)!;
+            sellerBalance.available = sellerBalance.available + (f.qty * f.price);
+
+            const sellerAssetBalance = assetbalance.get(f.seller)!.get(body.asset)!;
+            sellerAssetBalance.locked = sellerAssetBalance.locked - f.qty;
+
+            //returning the diffrence means when the user's buy is filled at the lower price , there is some extra balance locked so we need to release that
+
+            if (f.buyer === username) {
+                const difference = (f.qty * price) - (f.qty * f.price);
+                buyerBalance.locked -= difference;
+                buyerBalance.available += difference;
+            }
+
+        }
+
+        res.status(200).json(
+            order
+        )
     }
 
     if (body.side == "ask") {
         const asset = body.asset;
-        const availableAsset = assetbalance.get(username)?.get(asset)?.available ?? 0;
-
-        if (body.qty > availableAsset) {
-            return res.status(411).json({ message: "You dont have suffiecient asset to sell" })
-        }
-
         //locking assets until the order get executed
 
+        const sellerAsset = assetbalance.get(username)!.get(body.asset);
+
+        if (sellerAsset === undefined) {
+            return res.status(400).json({
+                message: "You dont have suffiecient asset to sell"
+            })
+        }
+
+        if (body.qty > sellerAsset.available) {
+            return res.status(400).json({ message: "You dont have suffiecient asset to sell" })
+        }
+
+        sellerAsset.available -= body.qty;
+        sellerAsset.locked += body.qty;
+        // assetbalance.get(username)?.set(body.asset, {
+        //     available: availableAsset - body.qty,
+        //     locked: lockedAsset + body.qty
+        // })
+
+        const orderbookExists = orderbooks.get(body.asset);
+
+        let order;
+
+        if (orderbookExists === undefined) {
+            orderbooks.set(body.asset, new Orderbook(body.asset));
+            order = orderbooks.get(body.asset)?.addorder(username, body.side, body.price, body.qty, body.type)
+        } else {
+            order = orderbookExists.addorder(username, body.side, body.price, body.qty, body.type)
+        }
+
+
+
+        if (order === undefined) {
+
+            sellerAsset.locked -= body.qty;
+            sellerAsset.available += body.qty;
+
+            return res.status(500).json({
+                message: "Internal Server Error"
+            })
+
+        }
+
+
+        const cancelledAsset = order.cancelledQty;
+
+        sellerAsset.locked -= cancelledAsset;
+        sellerAsset.available += cancelledAsset;
+
+
+        const fills = order!.fills;
+
+        if (fills.length === 0) {
+            return res.status(200).json({
+                message: "order placed",
+                order
+            })
+        }
+
+        for (const f of fills) {
+            const buyerBalance = balances.get(f.buyer)!;
+            buyerBalance.locked -= (f.price * f.qty);
+
+            const buyerAssetBalance = assetbalance.get(f.buyer)!.get(body.asset);
+            if (buyerAssetBalance) {
+                buyerAssetBalance.available += f.qty;
+
+            } else {
+                assetbalance.get(f.buyer)?.set(body.asset, {
+                    available: f.qty,
+                    locked: 0
+                })
+            }
+
+            const sellerBalance = balances.get(f.seller)!;
+            sellerBalance.available = sellerBalance.available + (f.qty * f.price);
+
+            const sellerAssetBalance = assetbalance.get(f.seller)!.get(body.asset)!;
+            sellerAssetBalance.locked = sellerAssetBalance.locked - f.qty;
+
+        }
+
+        res.status(200).json(
+            order
+        )
     }
 })
 

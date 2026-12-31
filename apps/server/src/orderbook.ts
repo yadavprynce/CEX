@@ -306,7 +306,8 @@ export class Orderbook {
 
                 for (let i = 0; i < askPrices.length; i++) {
                     const bucketPrice = askPrices[i]!; //silencing ts bcz i know this cant be undefined
-
+                    if (bucketPrice > price) break;
+                    
                     const individualAskOrders = this.orderbook.asks.get(bucketPrice)!;
 
                     for (let j = 0; j < individualAskOrders?.orders.length; j++) {
@@ -483,11 +484,16 @@ export class Orderbook {
 
         }
 
-        throw new Error ("Invallid Order")
+        throw new Error ("Invalid Order")
     }
 
     cancelorder(userId: string, type: "bids" | "asks", price: number, qty: number) {
 
+    }
+
+    bestAsk (){
+        const bestAskPrice = [...this.orderbook.asks.keys()].sort((a , b) => a - b);
+        return bestAskPrice[0];
     }
 }
 
